@@ -498,6 +498,11 @@ class EmissionsPeakTest:
         # Filter to the selected years
         self.historical_data = data.loc[data.index.isin(year_range)]
 
+        # Validate on the level scale: log-transformed values can legitimately be
+        # negative (e.g. a ratio or a GDP below 1 in its chosen unit), so validation
+        # must happen before any log transform.
+        self._validate_historical_data()
+
         # Keep a level-space copy for plotting/reporting; optionally work in log space
         self.log_space = log_space
         self.historical_data_level = self.historical_data.copy()
@@ -509,9 +514,6 @@ class EmissionsPeakTest:
                 )
             self.historical_data = self.historical_data.copy()
             self.historical_data["emissions"] = np.log(self.historical_data["emissions"])
-
-        # Validate data
-        self._validate_historical_data()
 
         # calculate recent trend (excluding most recent year)
         recent_data = self.historical_data.tail(5)
@@ -1141,12 +1143,17 @@ class EmissionsPeakTest:
             # residuals = residuals.reindex(years).dropna()
             # residuals.loc[years[0]] = 0
 
+            # Index coefficients by feature name, not position: X is built as
+            # [emissions_lag, year] (the lag column first, year appended by .assign),
+            # so model.coef_[0] is the autocorrelation term and coef_[1] the trend.
+            # Mapping by name keeps these correct regardless of column order.
+            coefs = dict(zip(model.feature_names_in_, model.coef_))
             trend_info = {
                 "method": method,
                 "parameters": {
                     "intercept": model.intercept_,
-                    "trend": model.coef_[0],
-                    "autocorrelation": model.coef_[1],
+                    "trend": coefs["year"],
+                    "autocorrelation": coefs["emissions_lag"],
                     "r2": r2,
                     "rmse": rmse,
                 },
