@@ -398,6 +398,11 @@ class EmissionsPeakTest:
         self.method_comparison: Optional[pd.DataFrame] = None
         self.selected_method: Optional[str] = None
         self.selected_ignore_years: List[int] = []
+        # When True the model is fitted/simulated on log(emissions). A level-space
+        # copy of the data is kept for plotting/reporting.
+        self.log_space: bool = False
+        self.historical_data_level: Optional[pd.DataFrame] = None
+        self.test_data_level: Optional[pd.DataFrame] = None
 
     def __getstate__(self) -> Dict:
         """Drop the unpicklable closure before serialisation."""
@@ -421,6 +426,7 @@ class EmissionsPeakTest:
         region: str = "WLD",
         variable: str = "Emissions|CO2|Total",
         year_range: range = range(1970, 2025),
+        log_space: bool = False,
     ) -> "EmissionsPeakTest":
         """
         Load historical emissions data.
@@ -430,6 +436,12 @@ class EmissionsPeakTest:
             region: ISO3 code of the region
             variable: Variable to load
             year_range: Years of historical data to keep
+            log_space: If True, fit and simulate on log(emissions) (multiplicative
+                noise model). The trend, residuals, AR(1), noise generator and
+                bootstrap all then operate in log units; reported slopes/sigma are
+                log/growth-rate quantities and fitted values are in log units
+                (a level-space copy is kept in self.historical_data_level).
+                Bootstrap p-values are unaffected and the peak year is unchanged.
 
         Returns:
             Self for method chaining
@@ -485,6 +497,18 @@ class EmissionsPeakTest:
 
         # Filter to the selected years
         self.historical_data = data.loc[data.index.isin(year_range)]
+
+        # Keep a level-space copy for plotting/reporting; optionally work in log space
+        self.log_space = log_space
+        self.historical_data_level = self.historical_data.copy()
+        if log_space:
+            if (self.historical_data["emissions"] <= 0).any():
+                raise ValueError(
+                    "log_space=True requires strictly positive emissions; "
+                    f"found non-positive values for {self.region}/{self.variable}"
+                )
+            self.historical_data = self.historical_data.copy()
+            self.historical_data["emissions"] = np.log(self.historical_data["emissions"])
 
         # Validate data
         self._validate_historical_data()
@@ -1609,6 +1633,15 @@ class EmissionsPeakTest:
         else:
             raise ValueError("test_data must be either a DataFrame or Series")
 
+        # Keep a level-space copy; transform to log if the model is in log space,
+        # so the test data lives on the same scale as the historical data.
+        self.test_data_level = self.test_data.copy()
+        if getattr(self, "log_space", False):
+            if (self.test_data["emissions"] <= 0).any():
+                raise ValueError("log_space=True requires strictly positive test emissions")
+            self.test_data = self.test_data.copy()
+            self.test_data["emissions"] = np.log(self.test_data["emissions"])
+
         self.emissions_data = pd.concat([self.historical_data, self.test_data])
         self.emissions_data = self.emissions_data[~self.emissions_data.index.duplicated(keep="last")]
 
@@ -1657,6 +1690,14 @@ class EmissionsPeakTest:
             n_years_for_trend: int (number of years used to calculate recent trend)
             test_sequential: False (default). Whether to calculate the sequential test 
         """
+        if getattr(self, "log_space", False) and null_hypothesis in ("2pc_decline", "3pc_decline"):
+            raise ValueError(
+                "Percentage-decline nulls ('2pc_decline'/'3pc_decline') are not supported "
+                "in log space, because they are defined as an absolute (Mt) decline. "
+                "Pass a float log-slope instead, e.g. math.log(0.98) for -2%/yr, "
+                "or use 'zero_trend' / 'recent_trend'."
+            )
+
         if self.noise_generator is None:
             self.create_noise_generator()
 
